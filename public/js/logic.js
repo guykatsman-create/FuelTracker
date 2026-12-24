@@ -92,6 +92,8 @@ export function intervals(carId, entries, energy) {
   let start = null, acc;
   const reset = e => { start = e; acc = { liters: 0, kwh: 0, cost: 0, unknown: 0, charges: 0 }; };
   for (const e of list) {
+    // A starting mileage only matters when the tank was full: it is the first full tank.
+    if (e.type === 'start') { if (!start && e.full) reset(e); continue; }
     if (e.type === 'petrol' && e.missed) { if (e.full !== false) reset(e); else start = null; continue; }
     if (!start) { if (e.type === 'petrol' && e.full !== false) reset(e); continue; }
     const cost = entryCost(e, energy);
@@ -151,7 +153,7 @@ export function toCsv(cars, entries, energy) {
   const rows = [...entries].sort((a, b) => cmp(a.date, b.date)).map(e => {
     const i = avg.get(e.id);
     return [name.get(e.car)?.name, e.type, e.date.replace('T', ' '), e.odo, e.liters, e.price, e.total,
-      e.type === 'petrol' ? (e.full === false ? 'no' : 'yes') : null,
+      e.type !== 'charge' ? (e.full === false ? 'no' : 'yes') : null,
       e.meterStart, e.meter, energy.get(e.id)?.kwh, e.kwhPrice, entryCost(e, energy),
       name.get(e.car)?.currency, r(i?.l100), r(i?.kwh100), r(i?.cost100), e.note];
   });

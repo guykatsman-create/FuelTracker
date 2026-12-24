@@ -15,26 +15,41 @@ A charge's kWh is the meter reading minus the previous reading of the same meter
 of the house, add the reading from before charging, or type the kWh. Cars charged on the same meter share its
 readings, so each car gets only its own part.
 
+A car can start with its current mileage, also from a photo. If the tank was full at that moment, the first average
+comes at the next fill.
+
+## Run it on Netlify
+
+`netlify.toml` holds the settings. In Netlify, under the project's environment variables, add:
+
+| Variable | Needed | What it is |
+|---|---|---|
+| `APP_PASSWORD` | yes | The password for the app, 10 characters or more. Everyone with it sees the same log. |
+| `ANTHROPIC_API_KEY` | only without Netlify's AI Gateway | Your own Claude API key. The gateway sets this by itself. |
+| `PHOTO_MODEL` | no | Another Claude model for reading photos. |
+
+Then deploy again. The log is kept in Netlify Blobs. Without `APP_PASSWORD` the app still works, with typed values
+kept in one browser; those move over at the first sign-in.
+
+## Run it on claude.ai
+
+Publish `public/` as an artifact with the capabilities `db`, `sample` (`images: true`), `downloads` and `ui`. Photos are
+then read with the viewer's own Claude account. The two versions do not share data.
+
 ## Code
 
-No build step and no dependencies. Everything in `public/` is served as is.
+No build step. `public/` is served as is.
 
 | File | Job |
 |---|---|
-| `js/logic.js` | All calculations, no DOM (tested) |
-| `js/vision.js` | Photo reading with Claude |
-| `js/store.js` | Storage: the claude.ai page database, or `localStorage` elsewhere |
-| `js/chart.js` | Scatter plot |
-| `js/app.js` | Screens and forms |
+| `public/js/logic.js` | All calculations, no DOM |
+| `public/js/prompts.js`, `vision.js` | Photo reading with Claude |
+| `public/js/store.js` | Storage: claude.ai database, `/api/data`, or `localStorage` |
+| `public/js/chart.js`, `app.js` | Scatter plot, screens and forms |
+| `netlify/functions/` | `login`, `data` (the log), `photo` (reads a photo, stores nothing) |
 
 ```bash
+npm install
 npm test
-npm start   # http://localhost:8080
+npm start   # http://localhost:8080, without the server part
 ```
-
-## Where it runs
-
-It is made to be published as a claude.ai artifact, with the capabilities
-`db`, `sample` (`images: true`), `downloads` and `ui`. Photo reading then uses the viewer's own Claude account and
-needs no API key, and the log is the same on every device. Opened from any other host the app still works, but with
-typed values only and data kept in that one browser.

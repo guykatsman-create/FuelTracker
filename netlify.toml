@@ -1,4 +1,10 @@
-# The site is the public/ folder as it is; there is nothing to build.
+# public/ is served as it is; netlify/functions/ holds the login, the saved log and photo reading.
 [build]
   publish = "public"
   command = ""
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"

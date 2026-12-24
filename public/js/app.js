@@ -43,14 +43,40 @@ function onData(cars, entries) {
   render();
   if (S.draft && !$('entry').open && carOf(S.draft.car)) openEntry();
 }
-function onState(state) {
+function onState(state, info) {
+  if (state === 'login') return signIn();
+  if (state === 'ok' && info) S.vision = !!info.photos;
   const text = {
-    local: 'Your log is kept in this browser only, and photo reading is off. Open the app on claude.ai for both.',
+    local: 'Your log is kept in this browser only, and photo reading is off.',
+    setup: 'Almost ready: set APP_PASSWORD (10 characters or more) in Netlify and deploy again. Until then your log stays in this browser and photo reading is off.',
+    ok: info && !info.photos ? 'Photo reading is off: this site has no access to Claude yet. You can type the values.' : '',
     slow: S.loaded ? 'No connection to your saved data. What you see may be out of date.' : 'Your saved data is taking long to load. Still trying.',
     failed: 'Your saved data cannot be reached. Close the app and open it again.',
   }[state];
   $('notice').hidden = !text;
   $('notice').textContent = text || '';
+}
+
+function signIn() {
+  S.loaded = false;
+  // The typed values stay in S.draft and the form comes back after signing in.
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  $('notice').hidden = $('dock').hidden = $('odometer').hidden = $('figures').hidden = true;
+  $('car-name').textContent = 'Fuel tracker';
+  $('view').removeAttribute('aria-busy');
+  if ($('password')) return;
+  const input = el('input', { id: 'password', type: 'password', autocomplete: 'current-password' });
+  const btn = el('button', { class: 'btn main' }, 'Sign in');
+  $('view').replaceChildren(el('form', { onsubmit: async ev => {
+    ev.preventDefault();
+    btn.disabled = true;
+    try { await store.login(input.value); } catch (e) {
+      input.setAttribute('aria-invalid', 'true');
+      input.select();
+      toast(e.code === 'password' ? 'Wrong password.' : e.code === 'rate_limited' ? 'Too many tries. Wait a minute.' : 'No connection. Try again.');
+    }
+    btn.disabled = false;
+  } }, el('h2', {}, 'Sign in'), el('label', { class: 'fld' }, 'Password', input), btn));
 }
 
 /* ---------- toast ---------- */
@@ -67,7 +93,7 @@ function toast(text, action, run) {
 }
 async function write(fn, ok) {
   try { await fn(); if (ok) ok(); return true; } catch (e) {
-    toast(e?.code === 'quota_exceeded' ? 'Storage is full. Export and delete old entries.' : e?.code === 'invalid_argument' ? 'You can view this log but not change it.' : 'Not saved. Check your connection and try again.');
+    toast(e?.code === 'quota_exceeded' ? 'Storage is full. Export and delete old entries.' : e?.code === 'login' ? 'Not saved yet. Sign in again and save.' : e?.code === 'invalid_argument' ? 'You can view this log but not change it.' : 'Not saved. Check your connection and try again.');
     return false;
   }
 }
@@ -120,7 +146,7 @@ function trendsView(c) {
   resize?.disconnect();
   const { list, sum } = calc;
   if (!list.length) {
-    const fills = S.entries.filter(e => e.car === c.id && e.type === 'petrol').length;
+    const fills = S.entries.some(e => e.car === c.id && (e.type === 'petrol' || (e.type === 'start' && e.full)));
     $('view').replaceChildren(el('div', { class: 'start' }, el('h2', {}, fills ? 'One more fill to go' : 'Start with a petrol fill'),
       el('p', { class: 'empty' }, fills
         ? 'Averages are worked out between two full tanks. Log every charge until then, and your first point appears here at the next full tank.'
@@ -170,7 +196,13 @@ function trendsView(c) {
   draw();
 }
 
-const icon = type => document.querySelector(`#dock .${type} svg`).cloneNode(true);
+const icon = type => {
+  if (type !== 'start') return document.querySelector(`#dock .${type} svg`).cloneNode(true);
+  const flag = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  flag.setAttribute('viewBox', '0 0 24 24');
+  flag.innerHTML = '<path d="M6 21V4h12l-3 4 3 4H6"/>';
+  return flag;
+};
 
 function logView(c) {
   resize?.disconnect();
@@ -195,8 +227,8 @@ function logView(c) {
 
 function row(e, c, i) {
   const cost = entryCost(e, calc.energy), en = calc.energy.get(e.id);
-  const amount = e.type === 'petrol' ? `${fmt(e.liters, 2)} L` : has(en.kwh) ? `${fmt(en.kwh, 1)} kWh` : fmt(e.meter, 1) + ' on meter';
-  const detail = e.type === 'petrol'
+  const amount = e.type === 'start' ? 'Starting mileage' : e.type === 'petrol' ? `${fmt(e.liters, 2)} L` : has(en.kwh) ? `${fmt(en.kwh, 1)} kWh` : fmt(e.meter, 1) + ' on meter';
+  const detail = e.type === 'start' ? [e.full && 'full tank'] : e.type === 'petrol'
     ? [has(e.price) && `${money(e.price, c.currency).replace(fmt(e.price, 2), fmt(e.price, 3, 2))}/L`, e.full === false && 'part fill', e.missed && 'after a missed fill']
     : [has(e.meter) && `Meter ${fmt(e.meter, 1)}`];
   const notes = [...detail, e.note].filter(Boolean).join(', ');
@@ -229,12 +261,20 @@ async function exportCsv() {
 /* ---------- petrol / charge form ----------
    S.draft holds the typed text of every field, so the form survives a reload:
    phones often drop a page while the camera is open. Photos are never in it. */
-const NUMS = { petrol: ['odo', 'liters', 'price', 'total'], charge: ['odo', 'meterStart', 'meter', 'kwh', 'kwhPrice'] };
+const NUMS = { start: ['odo'], petrol: ['odo', 'liters', 'price', 'total'], charge: ['odo', 'meterStart', 'meter', 'kwh', 'kwhPrice'] };
 const asText = v => (has(v) ? String(v) : '');
 let shots = {};   // slot -> {url, status, ctl}; in memory while the form is open
 
 function newEntry(type) {
   S.draft = { id: uid(), type, car: S.car, date: null, full: true, missed: false, note: '', f: { kwhPrice: asText(car().kwhPrice) } };
+  openEntry();
+}
+/** The mileage a car starts with. For a car with entries it goes just before the first one. */
+function newStart() {
+  const first = S.entries.filter(e => e.car === S.car).map(e => e.date).sort()[0];
+  let date = null;
+  if (first) { const t = new Date(first); date = new Date(t - t.getTimezoneOffset() * 60000 - 60000).toISOString().slice(0, 16); }
+  S.draft = { id: uid(), type: 'start', car: S.car, date, dateSet: !!date, full: false, missed: false, note: '', f: {} };
   openEntry();
 }
 function edit(e) {
@@ -325,6 +365,7 @@ function parsed(d) {
 }
 function toEntry(d, v) {
   const base = { type: d.type, car: d.car, date: d.date || localNow(), created: d.created || Date.now(), note: d.note.trim() };
+  if (d.type === 'start') return { ...base, odo: v.odo, full: d.full };
   return d.type === 'petrol' ? { ...base, odo: v.odo, liters: v.liters, price: v.price, total: v.total, full: d.full, missed: d.missed }
     : { ...base, odo: v.odo, meterStart: v.meterStart, meter: v.meter, kwh: v.kwh, kwhPrice: v.kwhPrice };
 }
@@ -347,7 +388,7 @@ function hints() {
     else if (!d.f.liters?.trim() && has(v.liters)) out.push(el('p', {}, `Amount will be saved as ${fmt(v.liters, 2)} L.`));
     const cur = shots.receipt?.currency;
     if (cur && cur !== c.currency) warn(`The receipt is in ${cur}, but ${c.name} is kept in ${c.currency}. Convert the amounts before saving.`);
-  } else if (has(v.meter) || has(v.kwh)) {
+  } else if (d.type === 'charge' && (has(v.meter) || has(v.kwh))) {
     if (has(v.meterStart) && has(v.meter) && v.meterStart > v.meter) warn('The reading before charging is higher than the one after.');
     const en = chargeEnergy(S.cars, [...S.entries.filter(o => o.id !== d.id), e]).get(d.id);
     if (!has(en.kwh)) out.push(el('p', {}, 'This is the first reading of this meter, so the next charge is counted from here. If you know how much went in this time, fill in the reading before or the kWh.'));
@@ -369,25 +410,26 @@ function paintWhen() {
 }
 
 function openEntry() {
-  const d = S.draft, petrol = d.type === 'petrol';
+  const d = S.draft, petrol = d.type === 'petrol', start = d.type === 'start';
   shots = {};
   keep();
   const chk = (k, text) => el('label', { class: 'chk' }, el('input', { type: 'checkbox', id: 'f-' + k, checked: d[k], onchange: e => { d[k] = e.target.checked; keep(); } }), text);
   const photos = S.vision === false ? '' : el('div', { class: 'shots', id: 'shots', hidden: !S.vision },
     shot('odo', 'Odometer', 'Total mileage'),
-    petrol ? shot('receipt', 'Receipt or pump', 'Litres and price') : shot('meter', 'Meter or charger', 'After charging'),
-    petrol ? '' : shot('meterStart', 'Meter before charging', 'Only if it also counts the rest of the house', true));
-  const title = d.old ? (petrol ? 'Edit petrol fill' : 'Edit charge') : petrol ? 'Petrol fill' : 'Charge';
+    start ? '' : petrol ? shot('receipt', 'Receipt or pump', 'Litres and price') : shot('meter', 'Meter or charger', 'After charging'),
+    petrol || start ? '' : shot('meterStart', 'Meter before charging', 'Only if it also counts the rest of the house', true));
+  const title = start ? 'Starting mileage' : d.old ? (petrol ? 'Edit petrol fill' : 'Edit charge') : petrol ? 'Petrol fill' : 'Charge';
   $('entry').replaceChildren(el('form', { novalidate: true, onsubmit: saveEntry },
-    el('div', { class: 'dhead' }, el('h2', { id: 'entry-title' }, title), el('button', { type: 'button', class: 'btn', onclick: closeEntry }, 'Cancel')),
+    el('div', { class: 'dhead' }, el('h2', { id: 'entry-title' }, title), el('button', { type: 'button', class: 'btn', onclick: closeEntry }, start && !d.old ? 'Skip' : 'Cancel')),
+    start ? el('p', { class: 'empty' }, 'What the odometer shows when you start this log.') : '',
     photos,
-    S.cars.length > 1 ? el('label', { class: 'fld' }, 'Car', el('select', { id: 'f-car', onchange: e => { d.car = e.target.value; if (!petrol && !d.old) setField('kwhPrice', carOf(d.car).kwhPrice); keep(); hints(); } },
+    S.cars.length > 1 && !start ? el('label', { class: 'fld' }, 'Car', el('select', { id: 'f-car', onchange: e => { d.car = e.target.value; if (!petrol && !d.old) setField('kwhPrice', carOf(d.car).kwhPrice); keep(); hints(); } },
       S.cars.map(c => el('option', { value: c.id, selected: c.id === d.car }, c.name)))) : '',
     field('odo', 'Total mileage, km'),
-    petrol ? el('div', { class: 'two' }, field('liters', 'Litres'), field('price', 'Price per litre'), field('total', 'Total price'))
+    start ? '' : petrol ? el('div', { class: 'two' }, field('liters', 'Litres'), field('price', 'Price per litre'), field('total', 'Total price'))
       : el('div', { class: 'two' }, field('meterStart', 'Meter before, optional'), field('meter', 'Meter now, kWh'), field('kwh', 'Or kWh charged'), field('kwhPrice', 'Price per kWh')),
     el('div', { class: 'hints', id: 'hints', 'aria-live': 'polite' }),
-    petrol ? el('div', {}, chk('full', 'Filled to the top'), chk('missed', 'I forgot to log a fill before this one')) : '',
+    start ? el('div', {}, chk('full', 'The tank is full right now'), el('p', { class: 'empty' }, 'Then the first average comes at your next petrol fill.')) : petrol ? el('div', {}, chk('full', 'Filled to the top'), chk('missed', 'I forgot to log a fill before this one')) : '',
     el('div', { id: 'when' }),
     el('label', { class: 'fld' }, 'Note, optional', el('input', { id: 'f-note', maxlength: 200, value: d.note, oninput: e => { d.note = e.target.value; keep(); } })),
     el('div', { class: 'btns' }, d.old ? el('button', { type: 'button', class: 'btn bad', onclick: removeEntry }, 'Delete') : '',
@@ -401,12 +443,12 @@ function openEntry() {
 async function saveEntry(ev) {
   ev.preventDefault();
   const d = S.draft, { v, bad } = parsed(d);
-  const need = d.type === 'petrol' ? ['odo', 'liters'] : has(v.meter) || has(v.kwh) ? ['odo'] : ['odo', 'meter'];
+  const need = d.type === 'start' ? ['odo'] : d.type === 'petrol' ? ['odo', 'liters'] : has(v.meter) || has(v.kwh) ? ['odo'] : ['odo', 'meter'];
   const wrong = [...new Set([...bad, ...need.filter(k => !has(v[k]) || (k !== 'meter' && !v[k]))])];
   if (wrong.length) {
     wrong.forEach(k => $('f-' + k).setAttribute('aria-invalid', 'true'));
     $('f-' + wrong[0]).focus();
-    return toast(bad.length ? 'The marked field is not a number.' : d.type === 'petrol' ? 'Mileage and litres are needed.' : 'Mileage and a meter reading or kWh are needed.');
+    return toast(bad.length ? 'The marked field is not a number.' : d.type === 'start' ? 'Photograph the odometer or type the mileage.' : d.type === 'petrol' ? 'Mileage and litres are needed.' : 'Mileage and a meter reading or kWh are needed.');
   }
   $('save').disabled = true;
   if (await write(() => store.put('entries', d.id, toEntry(d, v)))) {
@@ -448,6 +490,7 @@ function carForm(c, key, done) {
     if (await write(() => store.put('cars', id, { name, currency: $('car-cur-' + key).value, kwhPrice, meter: val('meter').value.trim() || 'Home', created: c?.created || Date.now() }))) {
       pickCar(id);
       done?.();
+      if (!c) newStart();
     }
   };
   return form;
@@ -464,12 +507,14 @@ function openCars(editing) {
       el('p', { style: 'flex-basis:100%' }, `Delete ${c.name}${n ? ` and its ${n} ${n === 1 ? 'entry' : 'entries'}` : ''}? This cannot be undone.`),
       el('button', { type: 'button', class: 'btn', onclick: () => openCars(c) }, 'Keep'),
       el('button', { type: 'button', class: 'btn bad', onclick: ev => { ev.target.disabled = true; removeCar(c).then(() => openCars()); } }, 'Delete car')) }, 'Delete car'));
-    body = [head(c ? 'Edit car' : 'Add a car', () => openCars()), carForm(c, 'edit', close), c ? del : ''];
+    body = [head(c ? 'Edit car' : 'Add a car', () => openCars()), carForm(c, 'edit', close),
+      c && !S.entries.some(e => e.car === c.id && e.type === 'start') ? el('button', { type: 'button', class: 'btn', onclick: () => { pickCar(c.id); close(); newStart(); } }, 'Add starting mileage') : '', c ? del : ''];
   } else {
     body = [head('Your cars', close), ...S.cars.map(c => el('div', { class: 'carrow' },
       el('button', { type: 'button', class: 'pick', 'aria-current': String(c.id === S.car), onclick: () => { pickCar(c.id); close(); } }, el('b', {}, c.name), el('span', {}, `${count(c.id)} ${count(c.id) === 1 ? 'entry' : 'entries'}`)),
       el('button', { type: 'button', class: 'btn', 'aria-label': `Edit ${c.name}`, onclick: () => openCars(c) }, 'Edit'))),
-      el('button', { type: 'button', class: 'btn main', onclick: () => openCars('new') }, 'Add a car')];
+      el('button', { type: 'button', class: 'btn main', onclick: () => openCars('new') }, 'Add a car'),
+      store.signedIn?.() ? el('button', { type: 'button', class: 'btn', onclick: () => write(() => store.logout()) }, 'Sign out') : ''];
   }
   $('cars').replaceChildren(el('div', { class: 'pad' }, body));
   if (!$('cars').open) $('cars').showModal();
@@ -485,7 +530,8 @@ async function removeCar(c) {
 $('car-open').onclick = () => { if (S.loaded && S.cars.length) openCars(); };
 document.querySelectorAll('[data-add]').forEach(b => { b.onclick = () => newEntry(b.dataset.add); });
 
-visionReady().then(ok => {
+if (!window.claude?.use) S.vision ??= false;
+else visionReady().then(ok => {
   S.vision = ok;
   const s = $('shots');
   if (s) s.hidden = !ok;

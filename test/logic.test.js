@@ -84,3 +84,9 @@ test('csv quotes and neutralises formulas', () => {
   const es = [fill(1, 1000, 30, { note: '=1+1, "x"' })];
   assert.match(toCsv(cars, es, chargeEnergy(cars, es)), /"'=1\+1, ""x"""$/);
 });
+
+test('a starting mileage counts as the first full tank only when the tank was full', () => {
+  const start = full => ({ id: 's' + full, car: 'a', type: 'start', date: day(1), odo: 1000, full });
+  assert.deepEqual(run([start(true), fill(5, 1500, 20)]).map(i => i.l100), [4]);
+  assert.deepEqual(run([start(false), fill(5, 1500, 20)]), []);
+});
