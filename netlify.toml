@@ -1,0 +1,4 @@
+# The site is the public/ folder as it is; there is nothing to build.
+[build]
+  publish = "public"
+  command = ""
